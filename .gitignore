@@ -1,0 +1,29 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+*.pyo
+*.pkl
+
+# Local environments
+.venv/
+venv/
+env/
+
+# Large generated artifacts
+data/
+results/
+logs/
+.log/
+infer_out/
+eval_out/
+outputs/
+edit_result/
+downstream_runs/
+checkpoints/
+*.pt
+*.pth
+
+# Debug dumps
+medical_structure_prior_debug/
+medical_structure_prior_v2_debug/
+wandb/

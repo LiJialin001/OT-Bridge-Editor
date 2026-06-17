@@ -1,8 +1,8 @@
 # Geometrically Constrained Stenosis Editing in Coronary Angiography via Entropic Optimal Transport
 
 [![ICML 2026](https://img.shields.io/badge/ICML%202026-Accepted%20Poster-blue)](#)
-[![License](https://img.shields.io/badge/License-TBD-lightgrey)](#license)
-[![Python](https://img.shields.io/badge/Python-3.9%2B-green)](#installation)
+[![License](https://img.shields.io/badge/License-NVIDIA%20I2SB%20NC-lightgrey)](#license)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-green)](#installation)
 
 Official implementation of:
 
@@ -18,9 +18,14 @@ Accepted as a **poster presentation at ICML 2026**.
 
 High-quality coronary angiography (CAG) stenosis data is scarce and expensive to annotate. Synthetic stenosis generation provides a practical way to improve data diversity, distributional coverage, and detector robustness.
 
-However, existing diffusion-based editors often rely on soft guidance and noise-initialized reverse processes, which can limit pixel-level precision and disturb non-target vessel anatomy.
+We propose **OT-Bridge Editor**, a geometry-constrained CAG stenosis editing framework that formulates localized image editing as **constrained entropic optimal transport** and solves it using a **Schrodinger Bridge**. To achieve pixel-level geometric control, we introduce **Geometric Generation-Path Guidance (GPG)**, which enforces explicit geometric constraints along the full generation trajectory.
 
-We propose **OT-Bridge Editor**, a geometry-constrained CAG stenosis editing framework that formulates localized image editing as **constrained entropic optimal transport** and solves it using a **Schrödinger Bridge**. To achieve pixel-level geometric control, we introduce **Geometric Generation-Path Guidance (GPG)**, which enforces explicit geometric constraints along the full generation trajectory.
+This release is distilled from an I2SB research codebase and removes experiment outputs, logs, caches, checkpoints, and unrelated downstream runs. The paper-specific implementation is concentrated in:
+
+- `ot_bridge_editor/composite_domain.py`: Vessel-structure Composite Domain, implementing `Stack(m, E(x) * m, boundary(m))`.
+- `ot_bridge_editor/gpg.py`: Geometric Generation-Path Guidance (GPG), a projection-like callback applied during bridge rollout.
+- `corruption/vessel_composite.py`: training-time corruption that builds the composite start state from image-mask pairs.
+- `infer_ot_bridge_editor.py`: single-case CAG editing inference with optional GPG.
 
 ---
 
@@ -54,7 +59,7 @@ S(x \odot M) = S^*
 \right\}.
 ```
 
-The constrained editing problem is solved through a Schrödinger Bridge:
+The constrained editing problem is solved through a Schrodinger Bridge:
 
 ```math
 P^* =
@@ -80,13 +85,13 @@ which encourages geometric compliance inside the editing region and structure pr
 Input CAG x0
     |
     |-- Edited mask m
-    |-- Masked edges e ⊙ m
-    |-- Boundary ∂m
+    |-- Masked edges e * m
+    |-- Boundary dm
     v
 Vessel-structure composite start state S*
     |
     v
-Constrained Schrödinger Bridge / Entropic OT
+Constrained Schrodinger Bridge / Entropic OT
     |
     v
 GPG path-level geometric supervision
@@ -94,6 +99,89 @@ GPG path-level geometric supervision
     v
 Edited angiogram x1
 ```
+
+---
+
+## Installation
+
+```bash
+git clone https://github.com/LiJialin001/OT-Bridge-Editor.git
+cd OT-Bridge-Editor
+
+conda env create --file requirements.yaml
+conda activate i2sb
+```
+
+The first training run downloads the I2SB/ADM bootstrap files under `data/` through the original I2SB helper.
+
+---
+
+## Dataset Preparation
+
+For LMDB training, keep the original I2SB layout and place vessel masks next to the split annotations:
+
+```text
+DATA_DIR/
+  train_faster_imagefolder.lmdb
+  train_faster_imagefolder.lmdb.pt
+  val_faster_imagefolder.lmdb
+  val_faster_imagefolder.lmdb.pt
+  train_annotations/
+    0/*.png
+  val_annotations/
+    0/*.png
+```
+
+The `SegmentationLMDBWrapper` auto-detects `train_annotations` and `val_annotations`. Masks can be foreground-white or foreground-black; the composite builder includes an automatic minority-foreground polarity check.
+
+---
+
+## Train OT-Bridge Editor
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 python train.py \
+  --name ot_bridge_editor_cag_512 \
+  --n-gpu-per-node 2 \
+  --corrupt "vessel_composite:edge_source=image;boundary_width=3" \
+  --cond-x1 \
+  --image-size 512 \
+  --dataset-dir /path/to/CAG_512 \
+  --batch-size 4 \
+  --microbatch 1 \
+  --num-itr 500000 \
+  --lr 1e-4 \
+  --beta-max 10 \
+  --log-writer tensorboard \
+  --log-dir logs/ot_bridge_editor_cag_512
+```
+
+The helper script exposes the same command with environment-variable overrides:
+
+```bash
+DATA_DIR=/path/to/CAG_512 N_GPU=2 bash scripts/train_ot_bridge_editor.sh
+```
+
+`vessel_composite` uses the edited or paired vessel mask to construct the bridge start condition. Unlike older `dogm_seg` and `medical_structure_prior` branches, it does not feed the raw mask as an extra UNet channel by default; the three composite channels are the explicit condition.
+
+---
+
+## Single-Case Inference
+
+```bash
+python infer_ot_bridge_editor.py \
+  --ckpt results/ot_bridge_editor_cag_512 \
+  --image examples/cag.png \
+  --source-mask examples/source_vessel.png \
+  --target-mask examples/edited_vessel.png \
+  --out-dir outputs/case_001 \
+  --nfe 50 \
+  --gpg-frequency 5 \
+  --lambda-out 10
+```
+
+Outputs include `vessel_composite.png`, `edited.png`, `trajectory.png`, and `pred_x0_trajectory.png`.
+
+Use `--no-gpg` to ablate path-level guidance.
 
 ---
 
@@ -159,124 +247,44 @@ Edited angiogram x1
 
 ---
 
-## Installation
-
-```bash
-git clone https://github.com/your-username/ot-bridge-editor.git
-cd ot-bridge-editor
-
-conda create -n otbridge python=3.9
-conda activate otbridge
-
-pip install -r requirements.txt
-```
-
-> Code, pretrained checkpoints, and environment files will be released soon.
-
----
-
-## Dataset Preparation
-
-The project supports experiments on:
-
-- **ARCADE** coronary angiography benchmark
-- A multi-center clinical CAG dataset
-
-Example directory structure:
-
-```text
-data/
-├── arcade/
-│   ├── images/
-│   ├── masks/
-│   ├── annotations/
-│   └── splits/
-├── multicenter/
-│   ├── images/
-│   ├── masks/
-│   ├── annotations/
-│   └── splits/
-└── synthetic/
-    ├── images/
-    ├── masks/
-    └── annotations/
-```
-
-Please download the ARCADE dataset from its official source and organize it following the structure above.
-
----
-
-## Usage
-
-### 1. Build Vessel-Structure Composite Conditions
-
-```bash
-python tools/build_composite_domain.py \
-    --image_dir data/arcade/images \
-    --mask_dir data/arcade/masks \
-    --output_dir data/arcade/composite
-```
-
-### 2. Generate Synthetic Stenosis Images
-
-```bash
-python generate.py \
-    --config configs/ot_bridge_editor.yaml \
-    --input_dir data/arcade/images \
-    --condition_dir data/arcade/composite \
-    --output_dir outputs/synthetic_arcade
-```
-
-### 3. Train Stenosis Detector with Synthetic Data
-
-```bash
-python train_detector.py \
-    --config configs/detection/yolov8_real_synth.yaml \
-    --real_data data/arcade \
-    --synthetic_data outputs/synthetic_arcade \
-    --output_dir outputs/detectors/yolov8_real_synth
-```
-
-### 4. Evaluate on Real Test Data
-
-```bash
-python evaluate_detector.py \
-    --checkpoint outputs/detectors/yolov8_real_synth/best.pt \
-    --data data/arcade \
-    --split test
-```
-
----
-
 ## Repository Structure
 
 ```text
-ot-bridge-editor/
-├── configs/
-│   ├── ot_bridge_editor.yaml
-│   └── detection/
-├── datasets/
-│   ├── arcade.py
-│   └── multicenter.py
-├── models/
-│   ├── bridge.py
-│   ├── gpg.py
-│   ├── composite_domain.py
-│   └── editor.py
-├── tools/
-│   ├── build_composite_domain.py
-│   ├── visualize_editing.py
-│   └── prepare_detection_data.py
-├── experiments/
-│   ├── train_editor.py
-│   ├── generate.py
-│   ├── train_detector.py
-│   └── evaluate_detector.py
-├── assets/
-│   ├── pipeline.png
-│   └── qualitative_results.png
-├── requirements.txt
-└── README.md
+OT-Bridge-Editor/
+  corruption/                 # I2SB corruption and composite-domain builders
+  dataset/                    # LMDB and segmentation wrappers
+  guided_diffusion/           # upstream guided-diffusion UNet components
+  i2sb/                       # Schrodinger-bridge runner, diffusion, network
+  ot_bridge_editor/           # paper-specific GPG and composite-domain modules
+  scripts/                    # training helper scripts
+  tests/                      # lightweight geometry module tests
+  infer_ot_bridge_editor.py   # single-case inference
+  train.py                    # training entry
+```
+
+Large files are intentionally ignored: `data/`, `results/`, `logs/`, `outputs/`, checkpoints, and generated samples should not be committed.
+
+---
+
+## Validation
+
+Static syntax checks were run with:
+
+```bash
+python3 -m py_compile ot_bridge_editor/__init__.py \
+  ot_bridge_editor/composite_domain.py \
+  ot_bridge_editor/gpg.py \
+  corruption/vessel_composite.py \
+  infer_ot_bridge_editor.py \
+  i2sb/diffusion.py \
+  i2sb/runner.py \
+  train.py
+```
+
+The local machine used for packaging did not have `torch`, so tensor-level tests should be run after creating the conda environment:
+
+```bash
+python tests/test_geometry_modules.py
 ```
 
 ---
@@ -299,7 +307,7 @@ If you find this work useful, please cite:
 
 ## License
 
-The license will be updated upon code release.
+The I2SB backbone code is adapted from NVIDIA I2SB and remains under the license in `LICENSE`. The bundled guided-diffusion files keep their upstream license in `guided_diffusion/LICENSE_GUIDED_DIFFUSION`.
 
 ---
 
